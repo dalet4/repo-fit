@@ -623,12 +623,21 @@ class V1Fixes(unittest.TestCase):
 
 class V101(unittest.TestCase):
     def test_profile_reads_the_github_origin(self):
+        import subprocess
+        git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
         with tempfile.TemporaryDirectory() as d:
-            (Path(d) / ".git").mkdir()
-            (Path(d) / ".git" / "config").write_text(
-                '[core]\n\tbare = false\n[remote "origin"]\n\turl = git@github.com:Owner/My.App.git\n\tfetch = x\n')
+            git("init", "-q")
+            git("remote", "add", "origin", "git@github.com:Owner/My.App.git")
             self.assertEqual(repo_fit.profile([d])[0]["github"], "Owner/My.App")
-            (Path(d) / ".git" / "config").write_text('[remote "origin"]\n\turl = https://gitlab.com/a/b.git\n')
+            # a linked worktree has a .git file, not a folder
+            git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+            wt = str(Path(d) / "wt")
+            git("worktree", "add", "-q", wt)
+            self.assertTrue((Path(wt) / ".git").is_file())
+            self.assertEqual(repo_fit.profile([wt])[0]["github"], "Owner/My.App")
+            git("remote", "set-url", "origin", "https://gitlab.com/a/b.git")
+            self.assertIsNone(repo_fit.profile([d])[0]["github"])
+        with tempfile.TemporaryDirectory() as d:  # not a git repo at all
             self.assertIsNone(repo_fit.profile([d])[0]["github"])
 
     def test_dependency_cap_is_reported(self):

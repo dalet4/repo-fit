@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -389,8 +390,12 @@ MAX_DEPS = 60  # keeps the profile readable; dependencies_total says when the li
 
 def github_slug(path):
     """owner/repo of the project's GitHub origin remote, or None. Used to keep a project out of its own search."""
-    cfg = head(Path(path) / ".git" / "config", 20000) or ""
-    m = re.search(r'\[remote "origin"\][^\[]*?url\s*=\s*\S*github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?\s*$', cfg, re.M)
+    try:  # ask git, so linked worktrees and submodules (where .git is a file) work too
+        url = subprocess.run(["git", "-C", str(path), "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
     return m.group(1) if m else None
 
 
