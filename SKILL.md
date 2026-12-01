@@ -17,7 +17,8 @@ example `~/.claude/skills/repo-fit`). Everything it prints is JSON.
 
 It writes two folders into the user's working directory: `./.repo-fit/` (profile and verdict
 history) and `./repo-fit-reports/` (dated reports). On the first run, tell the user, and offer to
-add both to that project's `.gitignore`.
+add both to that project's `.gitignore`. On an unattended run (a schedule, no one to ask), skip the
+offer and say in the report that the folders were created.
 
 ## 1. Profile the projects
 
@@ -29,7 +30,13 @@ python3 <skill-dir>/scripts/repo_fit.py profile PATH [PATH...]
 
 Dependencies are read from `package.json`, `requirements.txt`, `pyproject.toml` (PEP 621 and
 Poetry), `Cargo.toml`, `go.mod`, `Gemfile` and `composer.json`. TOML needs Python 3.11 or later;
-on older Pythons those manifests are listed with no dependencies, so say so in the report.
+on older Pythons those manifests are listed with no dependencies and the project carries a
+`warnings` entry. If you see it, rerun `profile` with a newer Python if one is installed (for
+example `/opt/homebrew/bin/python3` on a Mac), and say in the report which you used.
+
+Each project also carries `github` (its `owner/repo` from the git origin, or null) and
+`dependencies_total`. `dependencies` is cut at 60, alphabetically; when the total is higher, read
+the manifest itself for the packages that matter.
 
 A project with no manifests (a repo of instructions, skills or docs) comes back with empty
 `manifests` and `dependencies`. The `context` files are then the whole profile, so read them
@@ -42,6 +49,9 @@ Write a short `./.repo-fit/profile.md` once, and reuse it on later runs unless a
   (hosted for others). Ask once if unclear. It decides how licences are judged in step 3.
 - A `## Frictions` section: real problems the user has named (slow tests, manual deploys, no auth).
   Ask the user for these once. They are what makes a recommendation specific rather than generic.
+  If there is no one to ask (an unattended run), take them from the project's own open GitHub
+  issues, cite each issue number, and label them as taken from issues. A repo's
+  `open_issues_count` includes pull requests, so a non-zero count can still mean no open issues.
 - A `## Already have` section: tools, skills, MCP servers and hooks already installed. Fill it
   from what you can read (installed skills folders, MCP config, package manifests), and let the
   user correct it.
@@ -66,8 +76,13 @@ returns nothing (in a test run, four 4-word queries returned zero repos). If a q
 nothing, shorten it before concluding there is nothing out there, and say so in the report.
 
 ```
-python3 <skill-dir>/scripts/repo_fit.py search "mcp server supabase" "nextjs auth" --days 7 --min-stars 20
+python3 <skill-dir>/scripts/repo_fit.py search "mcp server supabase" "nextjs auth" --days 7 --min-stars 20 --exclude owner/my-app
 ```
+
+Pass every profiled project's `github` slug to `--exclude`, or a project turns up in its own
+search. Each candidate carries `repo`, `stars`, `description`, `pushed_at`, `created_at` and
+`query`, and nothing else (no language, no licence): triage on the description, then let `facts`
+supply the numbers.
 
 Raise `--days` for a weekly run. Without a token the search API allows about 10 queries a minute;
 set `GITHUB_TOKEN` if you hit the limit.
@@ -173,7 +188,12 @@ Then record every verdict, with the use mode it was judged for, so the next run 
 
 ```
 python3 <skill-dir>/scripts/repo_fit.py record owner/repo Skip --reason wrong-stack --use client
+python3 <skill-dir>/scripts/repo_fit.py record owner/repo Medium --reason "admin area for my-app; promote if roles map" --use saas
+python3 <skill-dir>/scripts/repo_fit.py record owner/repo High --reason "removes manual deploys in my-app" --use internal
 ```
+
+The verdict is `High`, `Medium` or `Skip`. For a Skip the reason is the one-word reason from step 4;
+for High and Medium it is the one line a later run needs to judge whether anything changed.
 
 On the next run, read the newest file in `./repo-fit-reports/` first. A box the user ticked
 (`[x]`) on a High or Medium entry wins: `rejected` stays
