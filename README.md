@@ -2,7 +2,7 @@
 
 [![tests](https://github.com/dalet4/repo-fit/actions/workflows/test.yml/badge.svg)](https://github.com/dalet4/repo-fit/actions/workflows/test.yml)
 
-**Point your coding agent at your projects. It tells you which new GitHub repos are worth using, and why most of them aren't.**
+**Point your coding agent at your projects. It tells you which actively maintained GitHub repos are worth using, and why most of them aren't.**
 
 ```
 git clone https://github.com/dalet4/repo-fit ~/.claude/skills/repo-fit
@@ -16,8 +16,8 @@ Start a new Claude Code session, then ask: "run repo-fit on this project".
 python3 ~/.claude/skills/repo-fit/scripts/repo_fit.py facts NextAdminHQ/nextjs-admin-dashboard --use saas
 ```
 
-That repo looks like a good Next.js admin dashboard and has no licence, so for a paid product it
-comes back `"gates": ["no-licence"]`: all rights reserved, Skip.
+On 1 Dec 2026 that repo looked like a good Next.js admin dashboard and had no licence, so for a
+paid product it came back `"gates": ["no-licence"]`: all rights reserved, Skip.
 
 ![repo-fit judging a week of GitHub repos for a Next.js SaaS starter and a Python research agent: 88 candidates, 14 checked, 1 Medium, 13 skipped, then a live facts call that skips a 612-star dashboard with no licence](docs/demo.gif)
 
