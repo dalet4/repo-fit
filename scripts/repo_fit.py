@@ -2,9 +2,9 @@
 """repo-fit helper: the deterministic half of the repo-fit skill. Standard library only.
 
   repo_fit.py profile PATH...            what the projects are made of
-  repo_fit.py search QUERY... [--days N] recently pushed repos matching GitHub search queries
+  repo_fit.py search QUERY... [--days N] recently pushed repos matching GitHub search queries, best match first
   repo_fit.py facts OWNER/REPO...        stars, licence, activity, gate flags, previous verdict
-  repo_fit.py record OWNER/REPO VERDICT  remember a verdict so the next run does not flip it
+  repo_fit.py record OWNER/REPO VERDICT [--use MODE]  remember a verdict so the next run does not flip it
 
 All output is JSON on stdout. Set GITHUB_TOKEN for a higher API rate limit.
 """
@@ -94,7 +94,7 @@ FIT = {
     "source-available": dict(zip(USES, ("ok", "review", "gate", "gate"))),
     "noncommercial":    dict(zip(USES, ("ok", "gate", "gate", "gate"))),
     "open-core-mixed":  dict(zip(USES, ("review",) * 4)),
-    "unknown":          dict(zip(USES, ("gate",) * 4)),
+    "unknown":          dict(zip(USES, ("review", "gate", "gate", "gate"))),
 }
 CLASS_NOTE = {
     "permissive": "permissive: few conditions beyond keeping the notice",
@@ -109,28 +109,39 @@ CLASS_NOTE = {
 # Checked in this order, first match wins: a mixed LICENSE can also name a source-available one below.
 TEXT_CLASSES = (
     ("open-core-mixed", ("portions of this software are licensed as follows",)),
-    ("noncommercial", ("noncommercial", "non-commercial")),
+    # Full phrases, never the bare word: every GPL text says "noncommercially" or "noncommercial distribution".
+    ("noncommercial", ("polyform noncommercial", "attribution-noncommercial", "attribution-non-commercial",
+                       "for noncommercial purposes", "for non-commercial purposes", "noncommercial use only",
+                       "non-commercial use only", "may not be used for commercial purposes")),
     ("source-available", ("business source license", "server side public license", "elastic license",
                           "functional source license", "commons clause", "sustainable use license")),
+    # LGPL and AGPL texts also name the plain GPL, so they are checked first.
+    ("network-copyleft", ("gnu affero general public license",)),
+    ("weak-copyleft", ("gnu lesser general public license", "gnu library general public license",
+                       "mozilla public license", "eclipse public license")),
+    ("strong-copyleft", ("gnu general public license",)),
 )
 PERMISSIVE = {"mit", "mit-0", "apache-2.0", "bsd-2-clause", "bsd-3-clause", "isc", "unlicense", "0bsd",
               "cc0-1.0", "zlib", "bsl-1.0", "wtfpl", "python-2.0", "psf-2.0", "blueoak-1.0.0", "cc-by-4.0",
-              "upl-1.0", "mulanpsl-2.0", "bsd-3-clause-clear", "artistic-2.0", "postgresql"}
+              "upl-1.0", "mulanpsl-2.0", "bsd-3-clause-clear", "artistic-2.0", "postgresql", "unicode-3.0",
+              "unicode-dfs-2016", "ncsa", "x11", "cecill-b", "ms-pl", "afl-3.0", "bsd-4-clause", "cc-by-3.0"}
 
 
 def classify_spdx(spdx):
     s = (spdx or "").lower()
     if re.search(r"(^|-)nc(-|$)|noncommercial", s):
         return "noncommercial"
-    if s.startswith("agpl"):
+    if s in PERMISSIVE:
+        return "permissive"
+    if s.startswith(("agpl", "osl")):  # OSL-3.0 counts deploying it as a network service as distribution
         return "network-copyleft"
-    if s.startswith(("lgpl", "mpl", "epl", "cddl", "cecill")):
+    if s.startswith(("lgpl", "mpl", "epl", "cddl", "cecill-c", "eupl", "ofl", "ms-rl")):
         return "weak-copyleft"
-    if s.startswith("gpl"):
+    if s.startswith(("gpl", "cecill", "cc-by-sa")):
         return "strong-copyleft"
     if s.startswith(("busl", "sspl", "elastic", "fsl")):
         return "source-available"
-    return "permissive" if s in PERMISSIVE else "unknown"
+    return "unknown"
 
 
 def classify_text(text):
@@ -160,41 +171,49 @@ def gates(repo, now=None, personal=False, use=None, lclass=None):
     flags = []
     if repo.get("archived"):
         flags.append("archived")
-    if days_since(repo["pushed_at"], now) > 90:
+    if not repo.get("pushed_at"):
+        flags.append("empty")  # GitHub gives no push date for a repo with no commits
+    elif days_since(repo["pushed_at"], now) > 90:
         flags.append("unmaintained")
     lic = (repo.get("license") or {}).get("spdx_id")
     if not lic:
-        flags.append("no-licence")
+        if use != "personal":  # no licence means all rights reserved: fine to read and try, not to ship
+            flags.append("no-licence")
     else:
         cls = lclass or classify_spdx(lic)
         if FIT[cls][use] == "gate":
             flags.append("licence-unclear" if cls == "unknown" else cls)
-    young = days_since(repo["created_at"], now) < 14
+    young = bool(repo.get("created_at")) and days_since(repo["created_at"], now) < 14
     if young and repo.get("stargazers_count", 0) < 50 and (repo.get("owner") or {}).get("type") == "User":
         flags.append("too-new")
     return flags
 
 
-def load_history(state):
+def load_history(state, use=DEFAULT_USE):
+    """Latest verdict per repo for this use mode. A licence Skip for client work says nothing about personal use."""
     last = {}
     f = Path(state) / "history.jsonl"
     if f.exists():
-        for line in f.read_text().splitlines():
-            if line.strip():
+        for line in f.read_text(errors="replace").splitlines():
+            try:
                 row = json.loads(line)
-                last[row["repo"].lower()] = row  # later rows win
+                if row.get("use", DEFAULT_USE) == use:  # rows from before v1 carry no use: they were client runs
+                    last[row["repo"].lower()] = row  # later rows win
+            except (ValueError, AttributeError, KeyError):
+                continue  # a hand-edited or truncated line is skipped, not fatal
     return last
 
 
-def record(repo, verdict, reason, state, today=None):
+def record(repo, verdict, reason, state, today=None, use=DEFAULT_USE):
     Path(state).mkdir(parents=True, exist_ok=True)
-    row = {"repo": repo, "verdict": verdict, "reason": reason, "date": today or datetime.now().date().isoformat()}
+    row = {"repo": repo, "verdict": verdict, "reason": reason, "use": use,
+           "date": today or datetime.now().date().isoformat()}
     with open(Path(state) / "history.jsonl", "a") as f:
         f.write(json.dumps(row) + "\n")
     return row
 
 
-INSTALL_HOOKS = ("preinstall", "install", "postinstall")
+INSTALL_HOOKS = ("preinstall", "install", "postinstall", "prepare")  # prepare runs on install from git
 
 
 def lookup(path):
@@ -205,13 +224,29 @@ def lookup(path):
         return None, (None if "API 404" in str(e) else str(e))
 
 
+SCORECARD = "https://api.securityscorecards.dev/projects/github.com/"
+
+
+def scorecard(slug):
+    """(score 0-10, error) from OpenSSF Scorecard. Most small repos are never scanned: a 404 is (None, None)."""
+    req = urllib.request.Request(SCORECARD + slug, headers={"Accept": "application/json", "User-Agent": "repo-fit"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.load(r).get("score"), None
+    except urllib.error.HTTPError as e:
+        return None, (None if e.code == 404 else f"Scorecard {e.code} for {slug}")
+    except (urllib.error.URLError, TimeoutError, ValueError, AttributeError) as e:
+        return None, f"Scorecard unavailable for {slug}: {getattr(e, 'reason', e)}"
+
+
 def extras(r, now=None):
-    """Plain observed facts, never a verdict: owner account age and root package.json install hooks.
+    """Plain observed facts, never a verdict: owner account age, root package.json install hooks and
+    the OpenSSF Scorecard score.
 
     None means not checked (no root package.json, bad JSON, or the lookup failed).
     """
     now = now or datetime.now(timezone.utc)
-    out, errors = {"owner_age_days": None, "install_scripts": None}, []
+    out, errors = {"owner_age_days": None, "install_scripts": None, "scorecard": None}, []
     login = (r.get("owner") or {}).get("login")
     if login:
         user, err = lookup(f"/users/{login}")
@@ -226,18 +261,27 @@ def extras(r, now=None):
             out["install_scripts"] = [h for h in INSTALL_HOOKS if h in scripts]
     except (TypeError, KeyError, ValueError, AttributeError):
         pass
+    out["scorecard"], err = scorecard(r["full_name"])
+    errors += [err] if err else []
     if errors:
         out["extras_error"] = "; ".join(errors)
     return out
 
 
 def facts(slug, state, personal=False, use=None):
-    prev = load_history(state).get(slug.lower())
+    use = "personal" if personal else (use or DEFAULT_USE)
+    prev = load_history(state, use).get(slug.lower())
     try:
         r = gh(f"/repos/{slug}")
     except ApiError as e:
         return {"repo": slug, "error": str(e), "unverified": True, "previously": prev}
-    use = "personal" if personal else (use or DEFAULT_USE)
+    try:
+        return _facts(r, use, prev, personal)
+    except (KeyError, TypeError, ValueError) as e:  # one odd repo object must not sink the whole batch
+        return {"repo": slug, "error": f"unexpected API data: {e!r}", "unverified": True, "previously": prev}
+
+
+def _facts(r, use, prev, personal):
     spdx = (r.get("license") or {}).get("spdx_id")
     text = license_text(r["full_name"]) if spdx in ("NOASSERTION", "Other") else None  # only the unclear ones cost a call
     cls = classify_text(text) or classify_spdx(spdx)
@@ -250,7 +294,7 @@ def facts(slug, state, personal=False, use=None):
         "repo": r["full_name"], "url": r["html_url"], "description": r.get("description"),
         "stars": r["stargazers_count"], "licence": spdx,
         "licence_class": cls, "licence_note": note, "licence_review": review, "use_mode": use,
-        "pushed_at": r["pushed_at"], "created_at": r["created_at"], "topics": r.get("topics", []),
+        "pushed_at": r.get("pushed_at"), "created_at": r.get("created_at"), "topics": r.get("topics", []),
         "gates": flags, "previously": prev,
         **({} if flags else extras(r)),  # a repo already Skipped needs no further calls
     }
@@ -261,8 +305,9 @@ def search(queries, days, min_stars, limit):
     seen, out, errors = set(), [], []
     for q in queries:
         try:
-            data = gh("/search/repositories", q=f"{q} pushed:>{since} stars:>={min_stars}",
-                      sort="updated", order="desc", per_page=limit)
+            # No sort: GitHub's default is best match. Sorting by "updated" returned whatever was touched last.
+            data = gh("/search/repositories", q=f"{q} pushed:>{since} stars:>={min_stars} archived:false",
+                      per_page=limit)
         except ApiError as e:
             errors.append(str(e))
             continue
@@ -282,16 +327,51 @@ def head(path, chars):
         return None
 
 
+def _toml(path):
+    try:
+        import tomllib  # Python 3.11+; older Pythons list the manifest with no dependencies
+    except ImportError:
+        return {}
+    try:
+        return tomllib.loads(path.read_text(errors="replace"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _names(specs):
+    """Package names from requirement strings such as 'requests>=2' or 'supabase[async]==2.0'."""
+    return {m.group(0) for m in (re.match(r"[A-Za-z0-9_.-]+", s.strip()) for s in specs if isinstance(s, str)) if m}
+
+
 def deps(path):
-    if path.name == "package.json":
-        try:
+    name = path.name
+    try:
+        if name in ("package.json", "composer.json"):
             d = json.loads(path.read_text())
-            return sorted({*d.get("dependencies", {}), *d.get("devDependencies", {})})
-        except (OSError, ValueError):
-            return []
-    if path.name == "requirements.txt":
-        names = (re.match(r"[A-Za-z0-9_.-]+", ln) for ln in path.read_text(errors="replace").splitlines())
-        return sorted({m.group(0) for m in names if m})
+            if not isinstance(d, dict):
+                return []
+            keys = ("dependencies", "devDependencies") if name == "package.json" else ("require", "require-dev")
+            return sorted({k for key in keys if isinstance(d.get(key), dict) for k in d[key]} - {"php"})
+        text = path.read_text(errors="replace")
+    except (OSError, ValueError):
+        return []
+    if name == "requirements.txt":
+        return sorted(_names(ln for ln in text.splitlines() if not ln.lstrip().startswith(("#", "-"))))
+    if name == "pyproject.toml":
+        t = _toml(path)
+        proj, poetry = t.get("project", {}), t.get("tool", {}).get("poetry", {})
+        found = _names(proj.get("dependencies", []))
+        found |= {n for group in proj.get("optional-dependencies", {}).values() for n in _names(group)}
+        found |= set(poetry.get("dependencies", {})) - {"python"}
+        found |= {n for g in poetry.get("group", {}).values() for n in g.get("dependencies", {})}
+        return sorted(found)
+    if name == "Cargo.toml":
+        t = _toml(path)
+        return sorted({*t.get("dependencies", {}), *t.get("dev-dependencies", {})})
+    if name == "go.mod":  # "require x v1" lines and the lines inside a "require (...)" block
+        return sorted(set(re.findall(r"^\s*(?:require\s+)?([\w.-]+\.[\w.-]+/[\w./-]+)\s+v\d", text, re.M)))
+    if name == "Gemfile":
+        return sorted(set(re.findall(r"""^\s*gem\s+['"]([^'"]+)['"]""", text, re.M)))
     return []
 
 
@@ -329,6 +409,7 @@ def main(argv=None):
     r.add_argument("repo")
     r.add_argument("verdict", choices=["High", "Medium", "Skip"])
     r.add_argument("--reason", default="")
+    r.add_argument("--use", choices=USES, default=DEFAULT_USE, help=f"the use mode this verdict was for (default {DEFAULT_USE})")
     a = ap.parse_args(argv)
 
     if a.cmd == "profile":
@@ -338,7 +419,7 @@ def main(argv=None):
     elif a.cmd == "facts":
         res = [facts(x, a.state, a.personal, a.use) for x in a.repos]
     else:
-        res = record(a.repo, a.verdict, a.reason, a.state)
+        res = record(a.repo, a.verdict, a.reason, a.state, use=a.use)
     json.dump(res, sys.stdout, indent=2)
     print()
 
