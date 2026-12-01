@@ -1,24 +1,31 @@
 # repo-fit
 
+[![tests](https://github.com/dalet4/repo-fit/actions/workflows/test.yml/badge.svg)](https://github.com/dalet4/repo-fit/actions/workflows/test.yml)
+
 **Point your coding agent at your projects. It tells you which new GitHub repos are worth using, and why most of them aren't.**
 
-![repo-fit judging a week of GitHub repos for a Next.js SaaS starter: 88 candidates, 14 checked, 1 Medium, 13 skipped, and a live check that rejects a 612-star dashboard with no licence](docs/demo.gif)
+```
+git clone https://github.com/dalet4/repo-fit ~/.claude/skills/repo-fit
+```
 
-<sub>A real run on 1 Dec 2026 against [ixartz/SaaS-Boilerplate](https://github.com/ixartz/SaaS-Boilerplate), with its frictions taken from its open issues. The report is trimmed for the screen; the last command is a live call.</sub>
+Start a new Claude Code session, then ask: "run repo-fit on this project".
+
+**See it work in 10 seconds**, with no agent and no token:
+
+```
+python3 ~/.claude/skills/repo-fit/scripts/repo_fit.py facts NextAdminHQ/nextjs-admin-dashboard --use saas
+```
+
+That repo looks like a good Next.js admin dashboard and has no licence, so for a paid product it
+comes back `"gates": ["no-licence"]`: all rights reserved, Skip.
+
+![repo-fit judging a week of GitHub repos for a Next.js SaaS starter and a Python research agent: 88 candidates, 14 checked, 1 Medium, 13 skipped, then a live facts call that skips a 612-star dashboard with no licence](docs/demo.gif)
+
+<sub>A real run on 1 Dec 2026 against [ixartz/SaaS-Boilerplate](https://github.com/ixartz/SaaS-Boilerplate) and [assafelovic/gpt-researcher](https://github.com/assafelovic/gpt-researcher), with their frictions taken from their open issues. The report is trimmed for the screen; the last command is a live call.</sub>
 
 A skill for Claude Code and other agents that read `SKILL.md`. It reads what you are actually
 building, searches GitHub, checks the real stars, licence, maintenance and install scripts, and
 writes a dated report that scores each repo **High**, **Medium** or **Skip** with a reason.
-
-```
-## Medium
-**Farenhytee/database-sentinel** ⭐ 48 · MIT: read-only Supabase RLS and
-exposed-key audit. Fits a dashboard holding customer data, but overlaps with the Supabase
-advisors already in use. Promote it if a trial on a throwaway branch finds gaps they miss.
-
-## Skipped
-ohad6k/VibeRaven (already-covered), DBDiff/DBDiff (no-fit), ozgurcd/gograph (wrong-stack) ...
-```
 
 What makes it different from a trending list:
 
@@ -28,8 +35,17 @@ What makes it different from a trending list:
   hosted SaaS. GPL is fine for a side project and a question for client work.
 - **It remembers.** Verdicts are saved per use mode, and your ticks in the report feed the next
   run, so a repo is not Skip on Monday and High on Tuesday for no reason.
-- **It never installs anything**, and treats everything in a candidate repo as data, never as
-  instructions to follow.
+- **It never installs anything**, and its instructions tell the agent to treat everything in a
+  candidate repo as data, never as instructions to follow.
+
+## What it touches
+
+- Python standard library only. Nothing to install beyond the clone.
+- Network calls go to `api.github.com` and `api.securityscorecards.dev` only. No telemetry.
+- It writes two folders in the project you run it from, `.repo-fit/` (profile and verdict
+  history) and `repo-fit-reports/` (dated reports), and nothing else.
+- Read-only on candidate repos: it reads their metadata, README and `package.json`, and never
+  clones or runs them.
 
 ## Install
 
@@ -39,7 +55,7 @@ Claude Code:
 git clone https://github.com/dalet4/repo-fit ~/.claude/skills/repo-fit
 ```
 
-Then ask: "run repo-fit on ~/code/my-app and ~/code/client-site".
+Then, in a new session, ask: "run repo-fit on ~/code/my-app and ~/code/client-site".
 
 Update with `git -C ~/.claude/skills/repo-fit pull`. Uninstall with
 `rm -r ~/.claude/skills/repo-fit`.
@@ -57,8 +73,13 @@ into that agent's skills folder (`.agents/skills/` for the agents that share it)
 sends anonymous usage data; set `DISABLE_TELEMETRY=1` to switch that off. Review the skill before
 use, since an installed skill runs with your agent's permissions.
 
-You need Python 3 (3.11 or later to read `pyproject.toml` and `Cargo.toml`) and internet access.
-Set `GITHUB_TOKEN` to avoid the unauthenticated rate limit (about 10 searches a minute).
+You need Python 3 and internet access. Use Python 3.11 or later to read `pyproject.toml` and
+`Cargo.toml`: macOS ships 3.9, which lists them with no dependencies (the profile says so in a
+`warnings` entry). With Homebrew, `/opt/homebrew/bin/python3` is usually newer.
+
+Set a GitHub token before a full run: `export GITHUB_TOKEN=$(gh auth token)`. Without one GitHub
+allows 60 lookups an hour and about 10 searches a minute, and each repo checked costs about three
+lookups, so a typical run uses most of the hour's allowance.
 
 It writes two folders into the project you run it from: `.repo-fit/` (your profile and verdict
 history) and `repo-fit-reports/` (the dated reports). Add them to that project's `.gitignore` if
@@ -84,40 +105,36 @@ Run it on a schedule with whatever you already use (a Claude Code routine, cron,
 
 ## Example report
 
-An excerpt from a real run on 2026-10-05, with the project details generalised. The run reviewed
-17 repos for a Next.js and Supabase dashboard and found nothing worth a High. It predates v1.0, so
-it has no Scorecard column and its search still sorted by most recently updated.
+An excerpt from the real run on 1 Dec 2026 shown in the GIF: ixartz/SaaS-Boilerplate judged for
+hosted SaaS use, assafelovic/gpt-researcher for internal use.
 
 ```
-Summary: 17 reviewed · 0 High · 1 Medium · 16 skipped
-Profile: 2026-10-05 (new, `.repo-fit/profile.md`)
+Summary: 14 reviewed · 0 High · 1 Medium · 13 skipped
 
-## Notes on the run
-- Search worked: 8 queries (2 to 3 words), `--days 7 --min-stars 20`, 66 candidates, no errors.
-  Most were noise; 12 got a `facts` lookup.
-- One friction in the profile came from the project's notes and could not be checked live (no
-  database access in a read-only run), so it is marked **unverified**.
+## Search
+Candidates: 88 from 7 queries, 14 got a `facts` lookup. Queries that returned nothing: none.
 
 ## High
 None.
 
 ## Medium
-**Farenhytee/database-sentinel** ⭐ 48 · MIT · pushed 2026-10-05: read-only Supabase RLS and
-exposed-key audit (MCP server, CLI and Claude skill) that returns fix SQL. It fits a dashboard
-holding customer data. It overlaps with the Supabase advisors and a security skill that is already
-installed, and it is only 7 months old. It would be promoted if a read-only trial on a throwaway
-branch finds gaps those two miss.
+**Kiranism/next-shadcn-dashboard-starter** ⭐ 7335 · MIT (permissive) · pushed 28/11/2026
+- Project: SaaS-Boilerplate, use `saas`.
+- Friction: issue #92, "Missing Admin Dashboard". The only file in `src` that mentions "admin"
+  is `src/types/Auth.ts`, so there is no admin area.
+- Why this one: an admin dashboard on the same Next.js 16 and Clerk the boilerplate already uses.
+  No Drizzle, so the data layer would need adapting.
+- Install scripts: `prepare` only, which is `husky`. OpenSSF Scorecard: null (never scanned).
+- Would promote to High: its Clerk organisation and role model maps onto the boilerplate's.
+- [ ] tried   [ ] parked   [ ] rejected
 
 ## Skipped
-ohad6k/VibeRaven (already-covered), happyDomain/happydeliver (licence: unclear),
-DBDiff/DBDiff (no-fit), ozgurcd/gograph (wrong-stack), czlonkowski/n8n-mcp (already-covered),
-and 11 more
-
-Not reviewed, not recorded: the other ~54 search hits were off-topic and never got a `facts` lookup.
+- NextAdminHQ/nextjs-admin-dashboard (licence: `no-licence` gate, ⭐ 612, all rights reserved)
+- langfuse/langfuse (already-covered: gpt-researcher already documents LangSmith tracing)
+- coollabsio/coolify (no-fit), traceloop/openllmetry (already-covered), and 9 more
 ```
 
-A High entry also gets a project, a friction and a first step. High and Medium entries get three
-tick boxes (`tried`, `parked`, `rejected`), read on the next run.
+A High entry also gets a first step you could run today on a throwaway branch.
 
 ## The helper
 
