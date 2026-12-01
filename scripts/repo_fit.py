@@ -13,6 +13,7 @@ import base64
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.error
@@ -309,9 +310,9 @@ def _facts(r, use, prev, personal):
     }
 
 
-def search(queries, days, min_stars, limit):
+def search(queries, days, min_stars, limit, exclude=()):
     since = (datetime.now(timezone.utc) - timedelta(days=days)).date().isoformat()
-    seen, out, errors = set(), [], []
+    seen, out, errors = {e.lower() for e in exclude}, [], []  # excluded repos count as already seen
     for q in queries:
         try:
             # No sort: GitHub's default is best match. Sorting by "updated" returned whatever was touched last.
@@ -321,8 +322,8 @@ def search(queries, days, min_stars, limit):
             errors.append(str(e))
             continue
         for r in data["items"]:
-            if r["full_name"] not in seen:
-                seen.add(r["full_name"])
+            if r["full_name"].lower() not in seen:
+                seen.add(r["full_name"].lower())
                 out.append({"repo": r["full_name"], "stars": r["stargazers_count"],
                             "description": r.get("description"), "pushed_at": r["pushed_at"],
                             "created_at": r["created_at"], "query": q})
@@ -384,14 +385,37 @@ def deps(path):
     return []
 
 
+MAX_DEPS = 60  # keeps the profile readable; dependencies_total says when the list was cut
+
+
+def github_slug(path):
+    """owner/repo of the project's GitHub origin remote, or None. Used to keep a project out of its own search."""
+    try:  # ask git, so linked worktrees and submodules (where .git is a file) work too
+        url = subprocess.run(["git", "-C", str(path), "config", "--get", "remote.origin.url"],
+                             capture_output=True, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    m = re.search(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$", url)
+    return m.group(1) if m else None
+
+
 def profile(paths):
+    try:
+        import tomllib  # noqa: F401
+        toml_ok = True
+    except ImportError:
+        toml_ok = False
     out = []
     for p in map(Path, paths):
         found = [m for m in MANIFESTS if (p / m).exists()]
+        all_deps = sorted({d for m in found for d in deps(p / m)})
+        unread = [m for m in found if m in ("pyproject.toml", "Cargo.toml")] if not toml_ok else []
         out.append({
-            "path": str(p), "name": p.resolve().name, "manifests": found,
-            "dependencies": sorted({d for m in found for d in deps(p / m)})[:60],
+            "path": str(p), "name": p.resolve().name, "github": github_slug(p), "manifests": found,
+            "dependencies": all_deps[:MAX_DEPS], "dependencies_total": len(all_deps),
             "context": {c: head(p / c, CONTEXT_CHARS) for c in CONTEXT_FILES if (p / c).exists()},
+            **({"warnings": [f"Python {sys.version.split()[0]} has no tomllib, so {', '.join(unread)} "
+                             "could not be read. Run the helper with Python 3.11 or later."]} if unread else {}),
         })
     return out
 
@@ -410,6 +434,8 @@ def main(argv=None):
     s.add_argument("--days", type=int, default=7)
     s.add_argument("--min-stars", type=int, default=0)
     s.add_argument("--limit", type=int, default=15)
+    s.add_argument("--exclude", nargs="*", default=[], metavar="OWNER/REPO",
+                   help="repos to leave out, such as the profiled projects themselves")
     f = sub.add_parser("facts", parents=[shared])
     f.add_argument("repos", nargs="+")
     f.add_argument("--use", choices=USES, help=f"how the repo will be used (default {DEFAULT_USE})")
@@ -424,7 +450,7 @@ def main(argv=None):
     if a.cmd == "profile":
         res = profile(a.paths)
     elif a.cmd == "search":
-        res = search(a.queries, a.days, a.min_stars, a.limit)
+        res = search(a.queries, a.days, a.min_stars, a.limit, a.exclude)
     elif a.cmd == "facts":
         res = [facts(x, a.state, a.personal, a.use) for x in a.repos]
     else:

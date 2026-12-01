@@ -621,5 +621,51 @@ class V1Fixes(unittest.TestCase):
             self.assertIn("unavailable", err)
 
 
+class V101(unittest.TestCase):
+    def test_profile_reads_the_github_origin(self):
+        import subprocess
+        git = lambda *a: subprocess.run(["git", "-C", d, *a], check=True, capture_output=True)
+        with tempfile.TemporaryDirectory() as d:
+            git("init", "-q")
+            git("remote", "add", "origin", "git@github.com:Owner/My.App.git")
+            self.assertEqual(repo_fit.profile([d])[0]["github"], "Owner/My.App")
+            # a linked worktree has a .git file, not a folder
+            git("-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "x")
+            wt = str(Path(d) / "wt")
+            git("worktree", "add", "-q", wt)
+            self.assertTrue((Path(wt) / ".git").is_file())
+            self.assertEqual(repo_fit.profile([wt])[0]["github"], "Owner/My.App")
+            git("remote", "set-url", "origin", "https://gitlab.com/a/b.git")
+            self.assertIsNone(repo_fit.profile([d])[0]["github"])
+        with tempfile.TemporaryDirectory() as d:  # not a git repo at all
+            self.assertIsNone(repo_fit.profile([d])[0]["github"])
+
+    def test_dependency_cap_is_reported(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "requirements.txt").write_text("\n".join(f"pkg{i}" for i in range(75)))
+            got = repo_fit.profile([d])[0]
+            self.assertEqual((len(got["dependencies"]), got["dependencies_total"]), (60, 75))
+
+    def test_old_python_warns_about_toml_manifests(self):
+        import builtins
+        from unittest import mock
+        real_import = builtins.__import__
+        def no_tomllib(name, *a, **k):
+            if name == "tomllib":
+                raise ImportError
+            return real_import(name, *a, **k)
+        with tempfile.TemporaryDirectory() as d, mock.patch("builtins.__import__", side_effect=no_tomllib):
+            (Path(d) / "pyproject.toml").write_text("[project]\n")
+            got = repo_fit.profile([d])[0]
+        self.assertIn("pyproject.toml", got["warnings"][0])
+
+    def test_search_leaves_out_excluded_repos(self):
+        from unittest import mock
+        item = lambda slug: {"full_name": slug, "stargazers_count": 1, "description": "", "pushed_at": "x", "created_at": "x"}
+        with mock.patch.object(repo_fit, "gh", return_value={"items": [item("Me/App"), item("other/tool")]}):
+            out = repo_fit.search(["q"], 7, 0, 15, exclude=["me/app"])
+        self.assertEqual([c["repo"] for c in out["candidates"]], ["other/tool"])
+
+
 if __name__ == "__main__":
     unittest.main()

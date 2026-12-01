@@ -2,6 +2,10 @@
 
 **Point your coding agent at your projects. It tells you which new GitHub repos are worth using, and why most of them aren't.**
 
+![repo-fit judging a week of GitHub repos for a Next.js SaaS starter: 88 candidates, 14 checked, 1 Medium, 13 skipped, and a live check that rejects a 612-star dashboard with no licence](docs/demo.gif)
+
+<sub>A real run on 1 Dec 2026 against [ixartz/SaaS-Boilerplate](https://github.com/ixartz/SaaS-Boilerplate), with its frictions taken from its open issues. The report is trimmed for the screen; the last command is a live call.</sub>
+
 A skill for Claude Code and other agents that read `SKILL.md`. It reads what you are actually
 building, searches GitHub, checks the real stars, licence, maintenance and install scripts, and
 writes a dated report that scores each repo **High**, **Medium** or **Skip** with a reason.
@@ -119,7 +123,7 @@ tick boxes (`tried`, `parked`, `rejected`), read on the next run.
 
 ```
 python3 scripts/repo_fit.py profile ./app
-python3 scripts/repo_fit.py search "mcp server" --days 7
+python3 scripts/repo_fit.py search "mcp server" --days 7 --exclude me/my-app
 python3 scripts/repo_fit.py facts owner/repo --personal
 python3 scripts/repo_fit.py record owner/repo Skip --reason wrong-stack --use client
 ```
