@@ -115,8 +115,13 @@ TEXT_CLASSES = (
                        "non-commercial use only", "may not be used for commercial purposes")),
     ("source-available", ("business source license", "server side public license", "elastic license",
                           "functional source license", "commons clause", "sustainable use license")),
-    # LGPL and AGPL texts also name the plain GPL, so they are checked first.
-    ("network-copyleft", ("gnu affero general public license",)),
+)
+# Matched against the opening of the file only, where a licence names itself: an MIT file that
+# mentions the GPL in a third-party notice further down is not GPL. LGPL and AGPL headings come first
+# because their texts also name the plain GPL.
+HEAD_CHARS = 400
+HEAD_CLASSES = (
+    ("network-copyleft", ("gnu affero general public license", "european union public licence")),
     ("weak-copyleft", ("gnu lesser general public license", "gnu library general public license",
                        "mozilla public license", "eclipse public license")),
     ("strong-copyleft", ("gnu general public license",)),
@@ -133,9 +138,9 @@ def classify_spdx(spdx):
         return "noncommercial"
     if s in PERMISSIVE:
         return "permissive"
-    if s.startswith(("agpl", "osl")):  # OSL-3.0 counts deploying it as a network service as distribution
+    if s.startswith(("agpl", "osl", "eupl")):  # OSL-3.0 and EUPL count network use as distribution
         return "network-copyleft"
-    if s.startswith(("lgpl", "mpl", "epl", "cddl", "cecill-c", "eupl", "ofl", "ms-rl")):
+    if s.startswith(("lgpl", "mpl", "epl", "cddl", "cecill-c", "ofl", "ms-rl")):
         return "weak-copyleft"
     if s.startswith(("gpl", "cecill", "cc-by-sa")):
         return "strong-copyleft"
@@ -149,6 +154,10 @@ def classify_text(text):
     low = (text or "").lower()
     for cls, phrases in TEXT_CLASSES:
         if any(p in low for p in phrases):
+            return cls
+    head = " ".join(low[:HEAD_CHARS].split())  # headings are often split or spaced across lines
+    for cls, phrases in HEAD_CLASSES:
+        if any(p in head for p in phrases):
             return cls
     return None
 

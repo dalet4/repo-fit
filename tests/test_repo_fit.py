@@ -549,8 +549,12 @@ class V1Fixes(unittest.TestCase):
         self.assertEqual(repo_fit.classify_text(AGPL3), "network-copyleft")
         self.assertEqual(repo_fit.classify_text(POLYFORM), "noncommercial")
 
+    def test_a_gpl_mention_below_the_heading_is_not_gpl(self):
+        mit = "MIT License\n\nCopyright (c) 2026 x\n\nPermission is hereby granted, free of charge, ..." + " " * 600
+        self.assertIsNone(repo_fit.classify_text(mit + "Third-party notice: bundles code under the GNU General Public License."))
+
     def test_common_open_licences_are_recognised(self):
-        want = {"EUPL-1.2": "weak-copyleft", "CC-BY-SA-4.0": "strong-copyleft", "OFL-1.1": "weak-copyleft",
+        want = {"EUPL-1.2": "network-copyleft", "CC-BY-SA-4.0": "strong-copyleft", "OFL-1.1": "weak-copyleft",
                 "MS-PL": "permissive", "OSL-3.0": "network-copyleft", "Unicode-3.0": "permissive",
                 "CECILL-2.1": "strong-copyleft", "CECILL-C": "weak-copyleft", "CECILL-B": "permissive"}
         self.assertEqual({k: repo_fit.classify_spdx(k) for k in want}, want)
