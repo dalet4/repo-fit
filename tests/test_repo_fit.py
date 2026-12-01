@@ -8,6 +8,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
 import repo_fit  # noqa: E402
 
+# Tests never reach the network: Scorecard is a second host that the gh() mocks do not cover.
+REAL_SCORECARD = repo_fit.scorecard
+repo_fit.scorecard = lambda slug: (None, None)
+
 NOW = datetime(2026, 10, 4, tzinfo=timezone.utc)
 
 
@@ -293,13 +297,14 @@ class Search(unittest.TestCase):
         return {"full_name": slug, "stargazers_count": stars, "description": "x", "pushed_at": "2026-10-01T00:00:00Z",
                 "created_at": "2026-09-20T00:00:00Z"}
 
-    def test_builds_the_query_with_window_star_floor_sort_and_limit(self):
+    def test_builds_the_query_best_match_with_window_star_floor_and_limit(self):
         from datetime import date, timedelta
         _, calls = self.run_search([{"items": []}], queries=["mcp server"], days=10, min_stars=20, limit=3)
         path, params = calls[0]
         self.assertEqual(path, "/search/repositories")
-        self.assertEqual((params["sort"], params["order"], params["per_page"]), ("updated", "desc", 3))
-        m = __import__("re").fullmatch(r"mcp server pushed:>(\d{4}-\d{2}-\d{2}) stars:>=20", params["q"])
+        self.assertNotIn("sort", params)  # best match, not most recently updated
+        self.assertEqual(params["per_page"], 3)
+        m = __import__("re").fullmatch(r"mcp server pushed:>(\d{4}-\d{2}-\d{2}) stars:>=20 archived:false", params["q"])
         self.assertIsNotNone(m, params["q"])
         age = (datetime.now(timezone.utc).date() - date.fromisoformat(m.group(1))).days
         self.assertIn(age, (10, 11))  # 11 only if the clock crossed midnight during the test
@@ -523,6 +528,97 @@ class Extras(unittest.TestCase):
             got = repo_fit.facts("o/r", d)
         self.assertEqual((got["install_scripts"], got["gates"]), (["install"], []))
         self.assertIsInstance(got["owner_age_days"], int)
+
+
+# Real wording from the licences, trimmed. The GPL lines are the ones that used to read as noncommercial.
+GPL3 = ("GNU GENERAL PUBLIC LICENSE\nVersion 3, 29 June 2007\n... convey individual copies of the object code "
+        "with a copy of the written offer to provide the Corresponding Source. This alternative is allowed only "
+        "occasionally and noncommercially, and only if you received the object code with such an offer ...")
+GPL2 = ("GNU GENERAL PUBLIC LICENSE\nVersion 2, June 1991\n... (This alternative is allowed only for "
+        "noncommercial distribution and only if you received the program in object code ...)")
+LGPL3 = "GNU LESSER GENERAL PUBLIC LICENSE\nVersion 3\n... the GNU General Public License ..."
+AGPL3 = "GNU AFFERO GENERAL PUBLIC LICENSE\nVersion 3\n... the GNU General Public License ..."
+POLYFORM = "# PolyForm Noncommercial License 1.0.0\n... for any noncommercial purpose ..."
+
+
+class V1Fixes(unittest.TestCase):
+    def test_gpl_text_is_copyleft_not_noncommercial(self):
+        self.assertEqual(repo_fit.classify_text(GPL3), "strong-copyleft")
+        self.assertEqual(repo_fit.classify_text(GPL2), "strong-copyleft")
+        self.assertEqual(repo_fit.classify_text(LGPL3), "weak-copyleft")
+        self.assertEqual(repo_fit.classify_text(AGPL3), "network-copyleft")
+        self.assertEqual(repo_fit.classify_text(POLYFORM), "noncommercial")
+
+    def test_a_gpl_mention_below_the_heading_is_not_gpl(self):
+        mit = "MIT License\n\nCopyright (c) 2026 x\n\nPermission is hereby granted, free of charge, ..." + " " * 600
+        self.assertIsNone(repo_fit.classify_text(mit + "Third-party notice: bundles code under the GNU General Public License."))
+
+    def test_common_open_licences_are_recognised(self):
+        want = {"EUPL-1.2": "network-copyleft", "CC-BY-SA-4.0": "strong-copyleft", "OFL-1.1": "weak-copyleft",
+                "MS-PL": "permissive", "OSL-3.0": "network-copyleft", "Unicode-3.0": "permissive",
+                "CECILL-2.1": "strong-copyleft", "CECILL-C": "weak-copyleft", "CECILL-B": "permissive"}
+        self.assertEqual({k: repo_fit.classify_spdx(k) for k in want}, want)
+
+    def test_unknown_and_unlicensed_are_a_review_for_personal_use_only(self):
+        for lic in ({"spdx_id": "NOASSERTION"}, None):
+            self.assertEqual(repo_fit.gates(repo(license=lic), NOW, use="personal"), [], lic)
+            self.assertTrue(repo_fit.gates(repo(license=lic), NOW, use="internal"), lic)
+
+    def test_empty_repo_is_flagged_not_a_crash(self):
+        self.assertIn("empty", repo_fit.gates(repo(pushed_at=None), NOW))
+
+    def test_history_is_per_use_mode_and_survives_a_bad_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            repo_fit.record("o/r", "Skip", "licence", d, use="client")
+            (Path(d) / "history.jsonl").open("a").write("{not json\n")
+            repo_fit.record("o/r", "High", "fits", d, use="personal")
+            self.assertEqual(repo_fit.load_history(d, "client")["o/r"]["verdict"], "Skip")
+            self.assertEqual(repo_fit.load_history(d, "personal")["o/r"]["verdict"], "High")
+            self.assertEqual(repo_fit.load_history(d, "saas"), {})
+
+    def test_rows_from_before_v1_count_as_client(self):
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "history.jsonl").write_text(json.dumps({"repo": "o/r", "verdict": "Skip", "reason": "", "date": "x"}) + "\n")
+            self.assertIn("o/r", repo_fit.load_history(d, "client"))
+            self.assertNotIn("o/r", repo_fit.load_history(d, "personal"))
+
+    def test_prepare_counts_as_an_install_hook(self):
+        self.assertIn("prepare", repo_fit.INSTALL_HOOKS)
+
+    def test_manifests_beyond_npm_and_pip(self):
+        files = {
+            "pyproject.toml": '[project]\ndependencies = ["httpx>=0.27", "pydantic[email]"]\n'
+                              '[tool.poetry.dependencies]\npython = "^3.11"\nrich = "*"\n',
+            "go.mod": "module x\n\ngo 1.22\n\nrequire github.com/spf13/cobra v1.8.0\nrequire (\n\tgolang.org/x/net v0.20.0 // indirect\n)\n",
+            "Cargo.toml": '[dependencies]\nserde = "1"\n[dev-dependencies]\ninsta = "1"\n',
+            "Gemfile": "source 'https://rubygems.org'\ngem 'rails', '~> 7'\n",
+            "composer.json": '{"require": {"php": ">=8", "guzzlehttp/guzzle": "^7"}}',
+            "package.json": "[1, 2]",  # valid JSON, not an object
+        }
+        want = {"pyproject.toml": ["httpx", "pydantic", "rich"], "go.mod": ["github.com/spf13/cobra", "golang.org/x/net"],
+                "Cargo.toml": ["insta", "serde"], "Gemfile": ["rails"], "composer.json": ["guzzlehttp/guzzle"],
+                "package.json": []}
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in files.items():
+                (Path(d) / name).write_text(text)
+            got = {name: repo_fit.deps(Path(d) / name) for name in files}
+        if sys.version_info < (3, 11):  # no tomllib
+            want.update({"pyproject.toml": [], "Cargo.toml": []})
+        self.assertEqual(got, want)
+
+    def test_scorecard_score_404_and_outage(self):
+        import io
+        import urllib.error
+        from unittest import mock
+        ok = io.BytesIO(b'{"score": 7.4}')
+        with mock.patch("urllib.request.urlopen", return_value=mock.MagicMock(__enter__=lambda s: ok, __exit__=lambda *a: None)):
+            self.assertEqual(REAL_SCORECARD("o/r"), (7.4, None))
+        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.HTTPError("u", 404, "nf", {}, None)):
+            self.assertEqual(REAL_SCORECARD("o/r"), (None, None))
+        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError()):
+            score, err = REAL_SCORECARD("o/r")
+            self.assertIsNone(score)
+            self.assertIn("unavailable", err)
 
 
 if __name__ == "__main__":
